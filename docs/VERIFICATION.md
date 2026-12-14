@@ -1,13 +1,13 @@
 # How to read and reproduce a result
 
-Run from the repository root in PowerShell. Save the slide first.
+Run from the repository root in PowerShell. Save the presentation first.
 
 ```powershell
-python check_bpmn.py bpmn-powerpoint.pptx 4
+python check_bpmn.py bpmn-powerpoint.pptx 3-5,8,10-11
 python -B -m unittest -v test_bpmn
 ```
 
-The first command checks one slide and prints to the console. The second checks the example deck and runs regression tests with synthetic graphs and temporary OOXML files. Both use the Python standard library.
+The first command checks slides 3, 4, 5, 8, 10 and 11. Each slide has its own graph, search limits and console report. The second checks the example deck and runs regression tests with synthetic graphs and temporary OOXML files. Both use the Python standard library.
 
 ## What the evidence supports
 
@@ -51,7 +51,9 @@ The checker stops when another expansion would exceed a limit. A partial search 
 | 3 | WARN | 3 | Complete search with advisory findings only |
 | 4 | PASS | 0 | Complete search with no findings |
 
-Invalid command-line arguments exit with 2. The console shows the first ten findings per severity, up to six names per abbreviated list and up to seven steps of a long path or cycle. Counts cover the whole explored portion.
+The checker merges overlapping and adjacent selections before reading slides in presentation order. It continues after a slide error and reports missing slide ranges together. A file-level error appears once. When multiple slide numbers are requested, the summary groups them by verdict. The exit code follows the highest-priority verdict in the table.
+
+Invalid command-line arguments, including zero, reversed ranges and empty list entries, exit with 2 before any slides are checked. The console shows the first ten findings per severity, up to six names per abbreviated list and up to seven steps of a long path or cycle. Counts cover the whole explored portion.
 
 ## Verification evidence
 

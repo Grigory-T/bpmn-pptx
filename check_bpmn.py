@@ -1,4 +1,4 @@
-"""Check the workflow on one saved PowerPoint slide."""
+"""Check each selected workflow slide in a saved PowerPoint presentation."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 import posixpath
+import re
 import sys
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
@@ -41,7 +42,11 @@ class Result:
         return "WARN" if self.warnings else "PASS"
 
     def report(self, file, number):
-        lines = [f"{self.status}   {file.name}   Slide {number}"]
+        heading = f"{self.status}   {file.name}"
+        if number is not None:
+            label = "Slides" if "-" in str(number) else "Slide"
+            heading += f"   {label} {number}"
+        lines = [heading]
         if self.summary:
             lines.append(self.summary)
         if self.execution:
@@ -97,40 +102,37 @@ def element_attr(element, path, name, default=""):
     return child.get(name, default) if child is not None else default
 
 
-def related_part(deck, source, rel_id, kind):
+def related_parts(deck, source, kind):
     folder, name = posixpath.split(source)
     path = f"{folder}/_rels/{name}.rels"
+    parts = {}
     for rel in ET.fromstring(deck.read(path)):
-        if rel.get("Id") == rel_id and rel.get("Type", "").endswith("/" + kind):
-            if rel.get("TargetMode") == "External":
-                break
-            target = unquote(rel.attrib["Target"])
-            return posixpath.normpath(posixpath.join(folder, target)).lstrip("/")
-    part = "slide" if kind == "slide" else "slide tags"
-    raise ValueError(f"PowerPoint file has a broken link to the {part} ({rel_id}). Save a new copy.")
+        if rel.get("Type", "").endswith("/" + kind) and rel.get("TargetMode") != "External":
+            target = unquote(rel.get("Target", ""))
+            if target:
+                parts[rel.get("Id")] = posixpath.normpath(posixpath.join(folder, target)).lstrip("/")
+    return parts
 
 
-def read_slide(file, number):
-    with ZipFile(file) as deck:
-        main = "ppt/presentation.xml"
-        slides = ET.fromstring(deck.read(main)).findall("p:sldIdLst/p:sldId", NS)
-        if not slides:
-            raise ValueError("The presentation has no slides.")
-        if not 1 <= number <= len(slides):
-            valid = "slide 1" if len(slides) == 1 else f"a slide from 1 to {len(slides)}"
-            raise ValueError(f"Slide {number} does not exist. Choose {valid}.")
-        rel_key = "{" + NS["r"] + "}id"
-        path = related_part(deck, main, slides[number-1].attrib[rel_key], "slide")
-        slide = ET.fromstring(deck.read(path))
-        for tags in slide.findall("p:cSld/p:custDataLst/p:tags", NS):
-            part = related_part(deck, path, tags.attrib[rel_key], "tags")
-            for tag in ET.fromstring(deck.read(part)):
-                if tag.get("name") == "BPMN_REFERENCE" and tag.get("val") == "YES":
-                    raise ValueError("Reference slide. Choose a slide with a workflow.")
-        tree = slide.find("p:cSld/p:spTree", NS)
-        if tree is None:
-            raise ValueError("The saved slide has no PowerPoint shape list. Save a new copy.")
-        return tree
+def related_part(parts, element, kind):
+    rel_id = element.attrib["{" + NS["r"] + "}id"]
+    if rel_id not in parts:
+        raise ValueError(f"PowerPoint file has a broken link to the {kind} ({rel_id}). Save a new copy.")
+    return parts[rel_id]
+
+
+def read_slide(deck, slide_id, paths):
+    path = related_part(paths, slide_id, "slide")
+    slide = ET.fromstring(deck.read(path))
+    for tags in slide.findall("p:cSld/p:custDataLst/p:tags", NS):
+        part = related_part(related_parts(deck, path, "tags"), tags, "slide tags")
+        for tag in ET.fromstring(deck.read(part)):
+            if tag.get("name") == "BPMN_REFERENCE" and tag.get("val") == "YES":
+                raise ValueError("Reference slide. Choose a slide with a workflow.")
+    tree = slide.find("p:cSld/p:spTree", NS)
+    if tree is None:
+        raise ValueError("The saved slide has no PowerPoint shape list. Save a new copy.")
+    return tree
 
 
 def endpoints(shape):
@@ -581,53 +583,128 @@ def execute(graph, start, control, result):
         result.errors.append("E106  Connectors that never carry a token: " + unused)
 
 
+INPUT_ERRORS = (OSError, BadZipFile, ET.ParseError, KeyError, RuntimeError, ValueError)
+# In descending priority, independent of the numeric exit codes.
+EXIT_CODES = {"FAIL": 1, "INCOMPLETE": 4, "WARN": 3, "PASS": 0}
+
+
+def input_error(file, exc):
+    if isinstance(exc, FileNotFoundError):
+        message = f"File not found: {file}"
+    elif isinstance(exc, IsADirectoryError):
+        message = f"Choose a PowerPoint file instead of a folder: {file}"
+    elif isinstance(exc, PermissionError):
+        message = f"Cannot read {file}. Check file permissions."
+    elif isinstance(exc, OSError):
+        message = f"Cannot open {file}. {exc.strerror or 'Check the file path.'}"
+    elif isinstance(exc, ValueError):
+        message = str(exc)
+    else:
+        message = ("Cannot read the PowerPoint file structure. "
+                   "Open the presentation in PowerPoint and save a new, unencrypted copy.")
+    return Result(errors=[f"Input error   {message}"])
+
+
+def merge_ranges(ranges):
+    merged = []
+    for first, last in sorted(ranges):
+        if merged and first <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(last, merged[-1][1]))
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def slide_ranges(value):
+    ranges = []
+    for item in value.split(","):
+        match = re.fullmatch(r"([0-9]+)(?:\s*-\s*([0-9]+))?", item.strip())
+        if not match:
+            raise argparse.ArgumentTypeError("Use slide numbers or ranges separated by commas, e.g. 1-5,8,14.")
+        first = int(match[1])
+        last = int(match[2]) if match[2] else first
+        if first < 1 or last < 1:
+            raise argparse.ArgumentTypeError("PowerPoint slide numbers start at 1.")
+        if last < first:
+            raise argparse.ArgumentTypeError(f"Slide range {first}-{last} is reversed. Use {last}-{first}.")
+        ranges.append((first, last))
+    return merge_ranges(ranges)
+
+
+def range_label(first, last):
+    return str(first) if first == last else f"{first}-{last}"
+
+
+def check_slides(file, ranges):
+    """Open the presentation once. Expand only the part of each range in the file."""
+    try:
+        with ZipFile(file) as deck:
+            main = "ppt/presentation.xml"
+            slides = ET.fromstring(deck.read(main)).findall("p:sldIdLst/p:sldId", NS)
+            if not slides:
+                raise ValueError("The presentation has no slides.")
+            paths = related_parts(deck, main, "slide")
+            valid = "slide 1" if len(slides) == 1 else f"slides 1 to {len(slides)}"
+            outside = Result(errors=[f"Input error   Slide number out of range. Choose {valid}."])
+            for first, last in ranges:
+                if first < 1:
+                    yield first, min(last, 0), outside
+                for number in range(max(first, 1), min(last, len(slides)) + 1):
+                    result = Result()
+                    try:
+                        tree = read_slide(deck, slides[number - 1], paths)
+                        graph = parse(tree, result)
+                        check_structure(graph, result)
+                    except INPUT_ERRORS as exc:
+                        result = input_error(file, exc)
+                    yield number, number, result
+                if last > len(slides):
+                    yield max(first, len(slides) + 1), last, outside
+    except INPUT_ERRORS as exc:
+        yield None, None, input_error(file, exc)
+
+
 def check(file, number):
-    result = Result()
-    try:
-        tree = read_slide(file, number)
-        graph = parse(tree, result)
-        check_structure(graph, result)
-    except FileNotFoundError:
-        result.errors.append(f"Input error   File not found: {file}")
-    except IsADirectoryError:
-        result.errors.append(f"Input error   Choose a PowerPoint file instead of a folder: {file}")
-    except PermissionError:
-        result.errors.append(f"Input error   Cannot read {file}. Check file permissions.")
-    except OSError as exc:
-        result.errors.append(f"Input error   Cannot open {file}. {exc.strerror or 'Check the file path.'}")
-    except (BadZipFile, ET.ParseError, KeyError, RuntimeError):
-        result.errors.append("Input error   Cannot read the PowerPoint file structure. "
-                             "Open the presentation in PowerPoint and save a new, unencrypted copy.")
-    except ValueError as exc:
-        result.errors.append(f"Input error   {exc}")
+    (_, _, result), = check_slides(file, [(number, number)])
     return result
-
-
-def slide_number(value):
-    try:
-        return int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("Enter the PowerPoint slide number as a whole number.") from None
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        usage="%(prog)s FILE SLIDE",
+        usage="%(prog)s FILE SLIDES",
         description=__doc__,
         epilog="Save the presentation first. The checker reads process shapes and attached "
                "connectors. It ignores branch conditions. See README.md for examples.",
     )
     parser.add_argument("file", type=Path, help="path to a saved .pptx or .pptm")
-    parser.add_argument("slide", type=slide_number, help="slide number in PowerPoint, starting at 1")
+    parser.add_argument("slides", type=slide_ranges,
+                        help="slide numbers and inclusive ranges, e.g. 4 or 3-5,8,10-11. "
+                             "Each slide is checked once in presentation order.")
     args = parser.parse_args(argv)
     if args.file.suffix.lower() not in {".pptm", ".pptx"}:
         parser.error("Choose a PowerPoint presentation saved as .pptx or .pptm.")
-    result = check(args.file, args.slide)
     # Redirected console output may use a legacy code page.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
-    print(result.report(args.file, args.slide), end="")
-    return {"PASS": 0, "FAIL": 1, "WARN": 3, "INCOMPLETE": 4}[result.status]
+    separator = "-" * 64
+    outcomes = defaultdict(list)
+    for first, last, result in check_slides(args.file, args.slides):
+        if first is None:
+            print(result.report(args.file, None), end="")
+            return EXIT_CODES["FAIL"]
+        if outcomes:
+            print("\n" + separator)
+        print(result.report(args.file, range_label(first, last)), end="", flush=True)
+        outcomes[result.status].append((first, last))
+
+    if len(args.slides) > 1 or args.slides[0][0] != args.slides[0][1]:
+        print("\n" + separator)
+        print("Summary by slide")
+        for status in EXIT_CODES:
+            if status in outcomes:
+                numbers = ",".join(range_label(a, b) for a, b in merge_ranges(outcomes[status]))
+                print(f"{status}   {numbers}")
+    return next(code for status, code in EXIT_CODES.items() if status in outcomes)
 
 
 if __name__ == "__main__":

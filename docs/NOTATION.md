@@ -12,7 +12,7 @@ This is the project's name for a selection of BPMN elements with extra rules for
 
 ## Which objects enter the graph?
 
-The Python checker reads one **saved** slide. A diagram is a directed multigraph. Each control shape is a vertex. Each attached connector between control shapes is an edge. Two connectors with the same endpoints are two distinct edges.
+The Python checker reads each selected slide independently from the **saved** presentation. A diagram is a directed multigraph. Each control shape is a vertex. Each attached connector between control shapes is an edge. Two connectors with the same endpoints are two distinct edges.
 
 ## Drawing contract
 

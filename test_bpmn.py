@@ -1,4 +1,6 @@
 """Run with python -B -m unittest -v test_bpmn in the project folder."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from itertools import product
 from pathlib import Path
 import subprocess
@@ -421,6 +423,61 @@ class PowerPointTests(unittest.TestCase):
                 self.assertIn("COMPLETE", report)
                 if code == 1:
                     self.assertIn("E101", report)
+
+
+class SlideSelectionTests(unittest.TestCase):
+    def run_cli(self, slides, file=DECK):
+        output = StringIO()
+        with redirect_stdout(output):
+            code = checker.main([str(file), slides])
+        return code, output.getvalue()
+
+    def test_ranges_and_duplicates(self):
+        self.assertEqual(checker.slide_ranges("1-5,66-88,3,13,18,20-25"),
+                         [(1, 5), (13, 13), (18, 18), (20, 25), (66, 88)])
+        self.assertEqual(checker.slide_ranges(" 8, 1-5, 6, 4 - 7, 8, 14 "), [(1, 8), (14, 14)])
+        self.assertEqual(self.run_cli("4,4-4,4"), self.run_cli("4"))
+
+    def test_reports_in_presentation_order(self):
+        with patch.object(checker, "ZipFile", wraps=ZipFile) as opened:
+            code, output = self.run_cli("10,8-9,3-5,4,8-10")
+        opened.assert_called_once_with(DECK)
+        self.assertEqual(code, 1)
+        reports = output.split("\n" + "-" * 64 + "\n")
+        self.assertEqual(reports[:-1], [checker.check(DECK, n).report(DECK, n)
+                                        for n in (3, 4, 5, 8, 9, 10)])
+        self.assertEqual(reports[-1], "Summary by slide\nFAIL   8\nWARN   9\nPASS   3-5,10\n")
+
+    def test_mixed_exit_codes(self):
+        self.assertEqual(self.run_cli("3-5")[0], 0)
+        self.assertEqual(self.run_cli("3,9")[0], 3)
+        with patch.object(checker, "LIMIT_STATES", 20):
+            self.assertEqual(self.run_cli("3,9-10")[0], 4)
+            self.assertEqual(self.run_cli("8-10")[0], 1)
+
+    def test_bad_selection(self):
+        for selection in ("", "0", "2-0", "3-2", "1,,4", "1-", "3-5-7", "3.5", "4,x", "2,"):
+            with self.subTest(selection=selection), redirect_stderr(StringIO()) as message:
+                with self.assertRaises(SystemExit) as exit_error:
+                    self.run_cli(selection)
+                self.assertEqual(exit_error.exception.code, 2)
+                self.assertIn("argument slides", message.getvalue())
+
+    def test_missing_slides_and_failed_slide(self):
+        code, output = self.run_cli("1,3,11-1000000000")
+        self.assertEqual(code, 1)
+        self.assertIn("Reference slide", output)
+        self.assertIn("PASS   bpmn-powerpoint.pptx   Slide 3", output)
+        self.assertIn("E101", output)
+        self.assertIn("Slides 12-1000000000", output)
+        self.assertEqual(output.count("out of range"), 1)
+        self.assertIn("FAIL   1,11-1000000000", output)
+
+    def test_missing_file_reported_once(self):
+        with TemporaryDirectory() as folder:
+            code, output = self.run_cli("1,3-5", Path(folder) / "missing.pptx")
+            self.assertEqual(code, 1)
+            self.assertEqual(output.count("File not found"), 1)
 
 
 class ExampleDeckTests(unittest.TestCase):

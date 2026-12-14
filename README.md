@@ -1,6 +1,6 @@
 # bpmn-pptx
 
-Check the control flow of one saved PowerPoint slide. The checker follows attached connectors, counts incoming and outgoing connectors per shape and explores token movements to find deadlocks, unreachable work and possible infinite loops. Results print directly in PowerShell.
+Check the control flow on one or more slides in a saved PowerPoint presentation. The checker follows attached connectors, counts incoming and outgoing connectors per shape and explores token movements to find deadlocks, unreachable work and possible infinite loops. Results print directly in PowerShell.
 
 ## Quick start
 
@@ -25,6 +25,26 @@ Tokens   At most one token per connector at a time: yes.
 Scope   One process instance. Branch conditions ignored. The process finishes when no tokens remain.
 ```
 
+## Select slides
+
+Use a single number, a range or a comma-separated list. Ranges include both ends. Numbers start at 1 and follow the saved PowerPoint order, including hidden slides.
+
+```powershell
+python check_bpmn.py bpmn-powerpoint.pptx 3-7
+python check_bpmn.py bpmn-powerpoint.pptx 10,8-9,3-5,4,8-10
+```
+
+The second command checks slides 3, 4, 5, 8, 9 and 10 once each. A line separates the reports. The final summary groups slide numbers by verdict.
+
+```text
+Summary by slide
+FAIL   8
+WARN   9
+PASS   3-5,10
+```
+
+Keep the selection together as one argument. If you include spaces, quote it like `"3-5, 8, 10"`. A failed slide or a number beyond the end of the file does not stop the remaining checks. FAIL takes priority over INCOMPLETE, then WARN, then PASS.
+
 ## Examples
 
 Open [the editable presentation](bpmn-powerpoint.pptx). Slides 1 and 2 explain the notation and gateway rules. The remaining slides are runnable models.
@@ -44,8 +64,7 @@ Open [the editable presentation](bpmn-powerpoint.pptx). Slides 1 and 2 explain t
 Compare the last two slides. The shipping team selects one route. An XOR join accepts either arrival. An AND join blocks because it needs both.
 
 ```powershell
-python check_bpmn.py bpmn-powerpoint.pptx 10
-python check_bpmn.py bpmn-powerpoint.pptx 11
+python check_bpmn.py bpmn-powerpoint.pptx 10-11
 ```
 
 ## Check your own workflow
@@ -53,7 +72,7 @@ python check_bpmn.py bpmn-powerpoint.pptx 11
 1. Save a copy of the deck. Duplicate a process slide, keeping one workflow per slide.
 2. Use the Selection Pane (Alt+F10) to name ungrouped process shapes, for example `BPMN:TASK:review`. Keep short names unique. Use × for XOR and + for AND.
 3. Snap the start of each connector to the shape it leaves and the end to the shape it enters. Save the file.
-4. Pass a relative or absolute file path and the slide number, counting from 1.
+4. Pass a relative or absolute file path and your slide selection.
 
 ```powershell
 python check_bpmn.py ".\My process.pptx" 3
