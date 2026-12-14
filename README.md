@@ -1,6 +1,6 @@
 # bpmn-pptx
 
-Check the control flow of one saved PowerPoint slide. The checker follows attached connectors, checks node degrees and explores token movements to find deadlocks, unreachable work and possible infinite loops. Results print directly in PowerShell.
+Check the control flow of one saved PowerPoint slide. The checker follows attached connectors, counts incoming and outgoing connectors per shape and explores token movements to find deadlocks, unreachable work and possible infinite loops. Results print directly in PowerShell.
 
 ## Quick start
 
@@ -16,12 +16,13 @@ If your Python launcher is `py`, use `py -3` in place of `python`. With uv you c
 
 ```text
 PASS   bpmn-powerpoint.pptx   Slide 4
-Model   7 control nodes, 7 flows
-Gateways (splits/joins)   XOR 1/1
+Diagram   7 process shapes, 7 connectors
+Gateways   XOR: 1 split, 1 join
 Search   COMPLETE   8 states, 8 transitions, peak 1 token.
-Completion   Possible from every state: yes. Every run finishes: yes.
-Coverage   7/7 nodes fired, 7/7 flows used. At most one token per flow: yes.
-Scope   One instance. Finish = zero live tokens. Conditions ignored.
+Completion   Can finish from every state: yes. Every run finishes: yes.
+Coverage   7/7 process shapes executed, 7/7 connectors used.
+Tokens   At most one token per connector at a time: yes.
+Scope   One process instance. Branch conditions ignored. The process finishes when no tokens remain.
 ```
 
 ## Examples
@@ -50,27 +51,37 @@ python check_bpmn.py bpmn-powerpoint.pptx 11
 ## Check your own workflow
 
 1. Save a copy of the deck. Duplicate a process slide, keeping one workflow per slide.
-2. Use the Selection Pane (Alt+F10) to name ungrouped nodes, for example `BPMN:TASK:review`. Keep short names unique. Use × for XOR and + for AND.
-3. Snap both ends of every native connector to process nodes. Draw from source to target. Save the file.
+2. Use the Selection Pane (Alt+F10) to name ungrouped process shapes, for example `BPMN:TASK:review`. Keep short names unique. Use × for XOR and + for AND.
+3. Snap the start of each connector to the shape it leaves and the end to the shape it enters. Save the file.
 4. Pass a relative or absolute file path and the slide number, counting from 1.
 
 ```powershell
 python check_bpmn.py ".\My process.pptx" 3
 ```
 
-**Check the printed node and flow counts first.** The reader identifies nodes by name and direction by connector attachments. It ignores ordinary text, visual styling and branch conditions. A misspelled type can leave a node outside the graph. A successful check covers only the extracted graph and the documented token rules.
+**Check the printed process shape and connector counts first.** The reader identifies process shapes by name and direction by connector attachments. It ignores ordinary text, visual styling and branch conditions. A misspelled type can exclude a process shape from the check. A successful check covers only the extracted graph and the documented token rules.
 
 ## Match diagnostics to the diagram
 
 The report header identifies the slide. Each `#number` is PowerPoint's native **Shape.Id** on that slide. For example, run `python check_bpmn.py bpmn-powerpoint.pptx 8`.
 
 ```text
-E101  Deadlocked states: 2. First example
-      #9 clearance waits for #17 on-call-ok
-      Path: #5 log > #6 shift/#14 day > #7 manager
+E101  Deadlock in 2 states. Tokens remain but no process shape can execute.
+      First deadlock: AND join #9 clearance needs a token on #17 on-call-ok.
+      Steps: #5 log > #6 shift [via #14 day] > #7 manager
 ```
 
-Look for gateway **#9** and connector **#17** on slide 8. The path shows gateway **#6** choosing flow **#14**. A missing element, such as an absent Start, has no shape ID.
+Look for gateway **#9** and connector **#17** on slide 8. The path shows gateway **#6** choosing connector **#14**. A missing element, such as an absent Start, has no shape ID.
+
+### Reading connector errors
+
+For example, a diagram with a detached connector might produce this message.
+
+```text
+E004  #13 task-decision  Connector start is not attached to a shape.
+```
+
+In PowerPoint, select connector **#13**. Drag its start onto a connection point on the shape it leaves. The end attaches to the shape it enters. Save and rerun the checker. A connector that looks connected may only touch the outline. The checker excludes broken connectors from the graph. Fix E004 first because the missing connection can cause other count and path errors.
 
 ### Optional red labels in PowerPoint
 
@@ -79,9 +90,13 @@ Look for gateway **#9** and connector **#17** on slide 8. The path shows gateway
 3. Activate the diagram window. Press **Alt+F8**, select **All open presentations** if needed, and run **ShowShapeIDs**. This refreshes the red numbers on every slide of the active presentation.
 4. Save the diagram before checking it. After moving, copying or replacing shapes, rerun **ShowShapeIDs**. Use **ClearShapeIDs** to remove only the generated labels.
 
-The macro labels process nodes and connectors, including broken named flows and groups containing process nodes. It skips titles, conditions and captions. Labels are separate shapes. You can move one by hand on a crowded diagram. The Python checker works with or without them.
+The macro labels process shapes and connectors, including disconnected `BPMN:FLOW:` connectors and groups that contain process shapes. It skips titles, conditions and captions. Labels are separate shapes. You can move one by hand on a crowded diagram. The Python checker works with or without them.
 
 ## Results
+
+A **process shape** is a Start event, End event, task or gateway. The formal specification calls it a node. A **connector** between process shapes represents a BPMN sequence flow. Each **token** marks an active branch. A **state** records the token count on every connector. One **transition** executes a process shape. A **run** follows a sequence of transitions from Start until the process finishes, blocks or continues forever. **Peak** is the largest total token count seen during the search.
+
+**Can finish from every state** asks whether at least one path to completion remains in each reachable state. **Every run finishes** asks whether all paths finish. Slide 9 can always finish but can also retry forever. **Coverage** counts the shapes that execute and the connectors that carry a token in at least one run.
 
 | Verdict | Exit code | Meaning |
 | --- | ---: | --- |
@@ -90,7 +105,7 @@ The macro labels process nodes and connectors, including broken named flows and 
 | WARN | 3 | Full search, all required properties hold, review warnings |
 | INCOMPLETE | 4 | Search stopped without a conclusive verdict |
 
-Invalid command arguments return 2. Read the exit code with `$LASTEXITCODE`. Search coverage is separate. A partial search can already prove a failure.
+Invalid command arguments return 2. Read the exit code with `$LASTEXITCODE`. Search coverage is separate. `COMPLETE` means the checker explored all reachable states and transitions. `PARTIAL` means it stopped early. `SKIPPED` means an input or diagram error prevented the search. A partial search can already prove a failure.
 
 ## Specification and tests
 

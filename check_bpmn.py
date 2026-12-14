@@ -1,4 +1,4 @@
-"""BPMN Control-Flow Model Checker for one saved PowerPoint slide."""
+"""Check the workflow on one saved PowerPoint slide."""
 from __future__ import annotations
 
 import argparse
@@ -48,20 +48,23 @@ class Result:
             coverage = "PARTIAL" if self.incomplete else "COMPLETE"
             lines.append(f"Search   {coverage}   {self.execution}")
         else:
-            lines.append("Search   SKIPPED")
+            reason = "Fix the diagram errors below." if self.summary else "Check the input below."
+            lines.append(f"Search   SKIPPED   {reason}")
         if self.properties:
             lines.append(self.properties)
         if self.incomplete:
-            lines.append("INCOMPLETE   " + self.incomplete)
+            lines.append("Search stopped   " + self.incomplete)
+        if any(e.startswith("E004 ") for e in self.errors):
+            lines.append("Check E004 first. The checker excludes those connectors from counts and paths.")
         for label, items in (("Errors", self.errors), ("Warnings", self.warnings)):
             if items:
                 lines.extend(["", f"{label} ({len(items)})", *items[:10]])
                 if len(items) > 10:
-                    lines.append(f"... {len(items)-10} more. Fix these and rerun.")
+                    lines.append(f"Showing the first 10 of {len(items)} {label.lower()}.")
         if self.execution:
             if self.errors or self.warnings:
                 lines.append("")
-            lines.append("Scope   One instance. Finish = zero live tokens. Conditions ignored.")
+            lines.append("Scope   One process instance. Branch conditions ignored. The process finishes when no tokens remain.")
         return "\n".join(lines) + "\n"
 
 
@@ -103,15 +106,19 @@ def related_part(deck, source, rel_id, kind):
                 break
             target = unquote(rel.attrib["Target"])
             return posixpath.normpath(posixpath.join(folder, target)).lstrip("/")
-    raise ValueError(f"Missing internal {kind} relationship {rel_id}")
+    part = "slide" if kind == "slide" else "slide tags"
+    raise ValueError(f"PowerPoint file has a broken link to the {part} ({rel_id}). Save a new copy.")
 
 
 def read_slide(file, number):
     with ZipFile(file) as deck:
         main = "ppt/presentation.xml"
         slides = ET.fromstring(deck.read(main)).findall("p:sldIdLst/p:sldId", NS)
+        if not slides:
+            raise ValueError("The presentation has no slides.")
         if not 1 <= number <= len(slides):
-            raise ValueError(f"Slide number must be in 1..{len(slides)}")
+            valid = "slide 1" if len(slides) == 1 else f"a slide from 1 to {len(slides)}"
+            raise ValueError(f"Slide {number} does not exist. Choose {valid}.")
         rel_key = "{" + NS["r"] + "}id"
         path = related_part(deck, main, slides[number-1].attrib[rel_key], "slide")
         slide = ET.fromstring(deck.read(path))
@@ -119,10 +126,10 @@ def read_slide(file, number):
             part = related_part(deck, path, tags.attrib[rel_key], "tags")
             for tag in ET.fromstring(deck.read(part)):
                 if tag.get("name") == "BPMN_REFERENCE" and tag.get("val") == "YES":
-                    raise ValueError("Reference slide. Select a process slide.")
+                    raise ValueError("Reference slide. Choose a slide with a workflow.")
         tree = slide.find("p:cSld/p:spTree", NS)
         if tree is None:
-            raise ValueError("Missing PowerPoint shape tree")
+            raise ValueError("The saved slide has no PowerPoint shape list. Save a new copy.")
         return tree
 
 
@@ -154,6 +161,33 @@ def unique_key(name, shape_id, existing):
     return candidate
 
 
+def id_problem(shape_id):
+    if not shape_id:
+        return "PowerPoint shape ID is missing."
+    return "Duplicate PowerPoint shape ID on this slide."
+
+
+def connection_problem(begin, end, nodes, ids):
+    # A missing attachment and a saved reference to the wrong object need
+    # different repairs. Do not infer connections from arrowheads or position.
+    if not begin and not end:
+        return "Neither end of the connector is attached to a shape."
+    problems = []
+    for side, key in (("start", begin), ("end", end)):
+        if key in nodes:
+            continue
+        if not key:
+            detail = "is not attached to a shape"
+        elif not ids[key]:
+            detail = f"refers to missing shape #{key}"
+        elif ids[key] > 1:
+            detail = f"refers to duplicate shape ID #{key}"
+        else:
+            detail = f"is attached to #{key}, which the checker cannot use as a process shape"
+        problems.append(f"Connector {side} {detail}.")
+    return " ".join(problems)
+
+
 def parse(tree, result):
     # The Selection Pane type identifies the node. The native numerical shape ID
     # resolves attachments even if a user duplicates a task or changes its title.
@@ -173,10 +207,12 @@ def parse(tree, result):
             connectors.append((name, shape_id, endpoints(shape)))
         elif tag == "grpSp" and any(core_name(child.get("name", ""))
                                     for child in shape.findall(".//p:cNvPr", NS)):
-            result.errors.append(f"E001  {shape_ref(shape_id, name)}  Ungroup the control nodes.")
+            result.errors.append(f"E001  {shape_ref(shape_id, name)}  Ungroup these shapes in PowerPoint.")
         elif kind:
             if tag != "sp" or not shape_id or ids[shape_id] != 1:
-                result.errors.append(f"E001  {shape_ref(shape_id, name)}  Ambiguous control node attachment.")
+                reason = ("Use a PowerPoint shape for this process element."
+                          if tag != "sp" else id_problem(shape_id))
+                result.errors.append(f"E001  {shape_ref(shape_id, name)}  {reason}")
                 continue
             label = name.split(":", 2)[-1] if name.count(":") >= 2 else ""
             key = label.strip() or f"#{shape_id}"
@@ -192,15 +228,13 @@ def parse(tree, result):
         label = name.split(":", 2)[-1] if declared else name
         ref = shape_ref(shape_id, label or "connector")
         if not shape_id or ids[shape_id] != 1:
-            result.errors.append(f"E001  {ref}  Missing or duplicate connector ID.")
+            result.errors.append(f"E001  {ref}  {id_problem(shape_id)}")
         elif begin in nodes and end in nodes:
             edge = unique_key(label or f"connector {shape_id}", shape_id, graph.flows)
             graph.add_flow(edge, nodes[begin], nodes[end])
             graph.flow_refs[edge] = ref
         else:
-            broken = [side + (f" (#{key})" if key else "")
-                      for side, key in (("source", begin), ("target", end)) if key not in nodes]
-            result.errors.append(f"E004  {ref}  Unresolved " + " and ".join(broken) + ".")
+            result.errors.append(f"E004  {ref}  {connection_problem(begin, end, nodes, ids)}")
     return graph
 
 
@@ -227,53 +261,75 @@ def short_list(items):
     return ", ".join(values[:6]) + (f" (+{len(values)-6} more)" if len(values) > 6 else "")
 
 
+def counted(number, noun):
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
 def check_structure(graph, result):
     starts = [key for key, kind in graph.kinds.items() if kind == "START"]
     ends = [key for key, kind in graph.kinds.items() if kind == "END"]
-    if len(starts) != 1:
-        found = short_list(graph.node(n) for n in starts) if starts else "none"
-        result.errors.append(f"E002  Expected one Start Event, found {found}.")
+    if not starts:
+        result.errors.append("E002  No Start event found. Name one shape BPMN:START:start in the Selection Pane.")
+    elif len(starts) > 1:
+        found = short_list(graph.node(n) for n in starts)
+        result.errors.append(f"E002  Keep exactly one Start event. Found {len(starts)}: {found}.")
     if not ends:
-        result.errors.append("E003  Missing End Event.")
+        result.errors.append("E003  No End event found. Name at least one shape BPMN:END:finish in the Selection Pane.")
+    titles = {"START": "Start event", "END": "End event", "TASK": "Task"}
     degrees = {"START": (0, 1), "END": (1, 0), "TASK": (1, 1)}
+    gateway_counts = defaultdict(Counter)
     control = set(graph.kinds)
     for key, kind in graph.kinds.items():
         incoming, outgoing = graph.incoming[key], graph.outgoing[key]
         counts = len(incoming), len(outgoing)
         if kind in degrees:
-            for actual, expected, code, direction in zip(counts, degrees[kind], ("E006", "E007"), ("in", "out")):
-                if actual != expected:
-                    result.errors.append(f"{code}  {graph.node(key)}  Expected {expected} {direction}, found {actual}.")
+            for edges, expected, code, direction in zip(
+                    (incoming, outgoing), degrees[kind], ("E006", "E007"), ("incoming", "outgoing")):
+                if len(edges) != expected:
+                    rule = (f"needs exactly one {direction} connector" if expected else
+                            f"cannot have {direction} connectors")
+                    attached = short_list(graph.flow(e) for e in edges)
+                    detail = f" ({attached})" if edges else ""
+                    result.errors.append(f"{code}  {graph.node(key)}  {titles[kind]} {rule}. "
+                                         f"Found {len(edges)}{detail}.")
         elif len(incoming) == 1 and len(outgoing) >= 2:
+            gateway_counts[kind]["split"] += 1
             targets = defaultdict(list)
             for edge in outgoing:
                 targets[graph.flows[edge][1]].append(graph.flow(edge))
             for target, edges in targets.items():
                 if len(edges) > 1:
                     result.warnings.append(
-                        f"W002  {graph.node(key)}  Multiple routes to {graph.node(target)}: {short_list(edges)}.")
-        elif not (len(incoming) >= 2 and len(outgoing) == 1):
-            result.errors.append(f"E011  {graph.node(key)}  Found {counts[0]} in, {counts[1]} out. "
-                                 "Expected 1 to many or many to 1.")
-    result.summary = f"Model   {len(control)} control nodes, {len(graph.flows)} flows"
+                        f"W002  {graph.node(key)}  These connectors all lead to {graph.node(target)}: {short_list(edges)}.")
+        elif len(incoming) >= 2 and len(outgoing) == 1:
+            gateway_counts[kind]["join"] += 1
+        else:
+            gateway_counts[kind]["invalid"] += 1
+            result.errors.append(f"E011  {graph.node(key)}  {kind} gateway connectors: {counts[0]} incoming, "
+                                 f"{counts[1]} outgoing.\n"
+                                 "      Split: 1 incoming, 2 or more outgoing. Join: 2 or more incoming, 1 outgoing.")
+    result.summary = (f"Diagram   {counted(len(control), 'process shape')}, "
+                      f"{counted(len(graph.flows), 'connector')}")
     gateways = []
     for kind in ("XOR", "OR", "AND"):
-        group = [node for node in control if graph.kinds[node] == kind]
-        if group:
-            splits = sum(len(graph.outgoing[node]) > 1 for node in group)
-            joins = sum(len(graph.incoming[node]) > 1 for node in group)
-            gateways.append(f"{kind} {splits}/{joins}")
+        if kind in gateway_counts:
+            counts = gateway_counts[kind]
+            splits, joins, invalid = counts["split"], counts["join"], counts["invalid"]
+            detail = f"{kind}: {counted(splits, 'split')}, {counted(joins, 'join')}"
+            gateways.append(detail + (f", {invalid} invalid" if invalid else ""))
     if gateways:
-        result.summary += "\nGateways (splits/joins)   " + ", ".join(gateways)
+        result.summary += "\nGateways   " + "   ".join(gateways)
     valid_degrees = not result.errors
     if starts:
         unreachable = control - reachable(graph, starts)
         if unreachable:
-            result.errors.append("E008  Unreachable from start: " + short_list(graph.node(n) for n in unreachable))
+            names = short_list(graph.node(n) for n in unreachable)
+            result.errors.append(f"E008  No connector path from a Start event: {names}")
     if ends:
         trapped = control - reachable(graph, ends, True)
         if trapped:
-            result.errors.append("E009  No path to an end: " + short_list(graph.node(n) for n in trapped))
+            names = short_list(graph.node(n) for n in trapped)
+            result.errors.append(f"E009  No connector path to an End event: {names}")
     if valid_degrees:
         execute(graph, starts[0], control, result)
 
@@ -398,24 +454,29 @@ def concurrency_checks(graph, state, findings):
     counts = Counter(state)
     for edge, count in counts.items():
         if count > 1:
-            findings.setdefault(("tokens", edge), f"W101  {graph.flow(edge)}  {count} live tokens on this flow.")
+            findings.setdefault(("tokens", edge), f"W101  {graph.flow(edge)}  This connector can carry {count} tokens at once.")
     for node in sorted({graph.flows[edge][1] for edge in counts}):
         kind = graph.kinds[node]
         if kind == "XOR" and len(graph.incoming[node]) > 1:
             if sum(counts[edge] for edge in graph.incoming[node]) > 1:
                 arrivals = short_list(graph.flow(e) for e in graph.incoming[node] if counts[e])
                 findings.setdefault(("merge", node),
-                                    f"W102  {graph.node(node)}  XOR Join passes concurrent arrivals "
-                                    f"independently. Inputs: {arrivals}.")
+                                    f"W102  {graph.node(node)}  Multiple tokens are waiting at this XOR join. "
+                                    f"It passes each token separately.\n      Incoming connectors with tokens: {arrivals}")
 
 
 def describe_deadlock(graph, state):
     blocked = sorted({graph.flows[edge][1] for edge in state})
     waits = []
-    for node in blocked:
+    for node in blocked[:3]:
         missing = set(graph.incoming[node]) - set(state)
-        waits.append(f"{graph.node(node)} waits for {short_list(graph.flow(e) for e in missing)}")
-    return "\n      ".join(waits[:3]) + (f" (+{len(waits)-3} more)" if len(waits) > 3 else "")
+        kind = graph.kinds[node]
+        inputs = short_list(graph.flow(e) for e in missing)
+        if kind == "AND":
+            waits.append(f"AND join {graph.node(node)} needs a token on {inputs}.")
+        else:
+            waits.append(f"OR join {graph.node(node)} is waiting. Empty incoming connectors: {inputs}.")
+    return "\n      ".join(waits) + (f" (+{len(blocked)-3} more)" if len(blocked) > 3 else "")
 
 
 def execute(graph, start, control, result):
@@ -441,9 +502,9 @@ def execute(graph, start, control, result):
         for node, consumed, produced in enabled_moves(graph, state):
             action = graph.node(node)
             if graph.kinds[node] in ("XOR", "OR") and len(graph.outgoing[node]) > 1:
-                action += "/" + "+".join(graph.flow(e) for e in produced)
+                action += " [via " + ", ".join(graph.flow(e) for e in produced) + "]"
             if steps >= LIMIT_STEPS:
-                result.incomplete = f"Reached {LIMIT_STEPS} transitions before {action}."
+                result.incomplete = f"Transition limit ({LIMIT_STEPS}) reached before executing {action}."
                 break
             nxt = fire(state, consumed, produced)
             fired.add(node)
@@ -452,15 +513,16 @@ def execute(graph, start, control, result):
             peak = max(peak, len(nxt))
             if monotone and len(nxt) > len(state) and growth_witness(parents, state, nxt):
                 path = trace(parents, state, graph.node(start))
-                result.errors.append(f"E105  Unbounded token growth at {action}.\n      Path: {path} > {action}")
-                result.incomplete = "Stopped at a repeatable token increase."
+                result.errors.append("E105  Repeating a loop can increase the token count without limit."
+                                     f"\n      Steps: {path} > {action}")
+                result.incomplete = "Unbounded token growth proven (E105)."
                 break
             if len(nxt) > LIMIT_TOKENS:
-                result.incomplete = f"Exceeded {LIMIT_TOKENS} live tokens after {action}."
+                result.incomplete = f"Token limit ({LIMIT_TOKENS}) exceeded after executing {action}."
                 break
             if nxt not in parents:
                 if len(parents) >= LIMIT_STATES:
-                    result.incomplete = f"Reached {LIMIT_STATES} states at {action}."
+                    result.incomplete = f"State limit ({LIMIT_STATES}) reached while executing {action}."
                     break
                 parents[nxt] = (state, action)
                 pending.append(nxt)
@@ -469,13 +531,14 @@ def execute(graph, start, control, result):
         if state and not arcs[state] and not result.incomplete:
             deadlocks.append(state)
 
-    peak_text = "token" if peak == 1 else "tokens"
-    result.execution = f"{len(parents)} states, {steps} transitions, peak {peak} {peak_text}."
+    result.execution = (f"{counted(len(parents), 'state')}, {counted(steps, 'transition')}, "
+                        f"peak {counted(peak, 'token')}.")
     if deadlocks:
         stuck = deadlocks[0]
-        result.errors.append(f"E101  Deadlocked states: {len(deadlocks)}. First example\n"
-                             f"      {describe_deadlock(graph, stuck)}\n"
-                             f"      Path: {trace(parents, stuck, graph.node(start))}")
+        result.errors.append(f"E101  Deadlock in {counted(len(deadlocks), 'state')}. "
+                             "Tokens remain but no process shape can execute.\n"
+                             f"      First deadlock: {describe_deadlock(graph, stuck)}\n"
+                             f"      Steps: {trace(parents, stuck, graph.node(start))}")
     result.warnings.extend(findings.values())
     if result.incomplete:
         return
@@ -491,29 +554,31 @@ def execute(graph, start, control, result):
     if trapped:
         example = deadlocks[0] if deadlocks else next(m for m in parents if m in trapped)
         flows = short_list(graph.flow(e) for e in set(example))
-        result.errors.append(f"E102  {len(trapped)} of {len(parents)} states cannot complete.\n"
-                             f"      Occupied flows in one such state: {flows}")
+        result.errors.append(f"E102  The process cannot finish from {len(trapped)} of {counted(len(parents), 'state')}.\n"
+                             f"      Connectors with tokens in one such state: {flows}")
     forced_loop = cycle_witness(arcs, trapped)
     if forced_loop:
-        result.errors.append(f"E103  Repeatable loop with no path to completion\n      {forced_loop}")
+        result.errors.append("E103  This loop can repeat forever. Once it starts, the process cannot finish."
+                             f"\n      {forced_loop}")
     optional_loop = cycle_witness(arcs, can_finish)
     if optional_loop:
-        result.warnings.append(f"W104  Loop can repeat forever despite an exit\n      {optional_loop}")
+        result.warnings.append("W104  This loop can repeat forever. The process can also leave the loop and finish."
+                               f"\n      {optional_loop}")
     # These conclusions require the entire reachable state graph.
     all_finish = not (deadlocks or forced_loop or optional_loop)
     safe = not any(key[0] == "tokens" for key in findings)
     result.properties = (
-        f"Completion   Possible from every state: {'yes' if not trapped else 'no'}. "
+        f"Completion   Can finish from every state: {'yes' if not trapped else 'no'}. "
         f"Every run finishes: {'yes' if all_finish else 'no'}.\n"
-        f"Coverage   {len(fired)}/{len(control)} nodes fired, "
-        f"{len(traversed)}/{len(graph.flows)} flows used. "
-        f"At most one token per flow: {'yes' if safe else 'no'}."
+        f"Coverage   {len(fired)}/{len(control)} process shapes executed, "
+        f"{len(traversed)}/{len(graph.flows)} connectors used.\n"
+        f"Tokens   At most one token per connector at a time: {'yes' if safe else 'no'}."
     )
     if control - fired:
-        result.errors.append("E104  Never fired: " + short_list(graph.node(n) for n in control - fired))
+        result.errors.append("E104  Process shapes that never execute: " + short_list(graph.node(n) for n in control - fired))
     if graph.flows.keys() - traversed:
         unused = short_list(graph.flow(e) for e in graph.flows.keys() - traversed)
-        result.errors.append("E106  Unused flows: " + unused)
+        result.errors.append("E106  Connectors that never carry a token: " + unused)
 
 
 def check(file, number):
@@ -522,22 +587,41 @@ def check(file, number):
         tree = read_slide(file, number)
         graph = parse(tree, result)
         check_structure(graph, result)
-    except (BadZipFile, ET.ParseError, ValueError, KeyError, OSError, RuntimeError, EOFError) as exc:
+    except FileNotFoundError:
+        result.errors.append(f"Input error   File not found: {file}")
+    except IsADirectoryError:
+        result.errors.append(f"Input error   Choose a PowerPoint file instead of a folder: {file}")
+    except PermissionError:
+        result.errors.append(f"Input error   Cannot read {file}. Check file permissions.")
+    except OSError as exc:
+        result.errors.append(f"Input error   Cannot open {file}. {exc.strerror or 'Check the file path.'}")
+    except (BadZipFile, ET.ParseError, KeyError, RuntimeError):
+        result.errors.append("Input error   Cannot read the PowerPoint file structure. "
+                             "Open the presentation in PowerPoint and save a new, unencrypted copy.")
+    except ValueError as exc:
         result.errors.append(f"Input error   {exc}")
     return result
 
 
+def slide_number(value):
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Enter the PowerPoint slide number as a whole number.") from None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
+        usage="%(prog)s FILE SLIDE",
         description=__doc__,
-        epilog="Completion means all active tokens are consumed. Branch conditions, "
-               "data and time are outside the model. See README.md for the scope.",
+        epilog="Save the presentation first. The checker reads process shapes and attached "
+               "connectors. It ignores branch conditions. See README.md for examples.",
     )
     parser.add_argument("file", type=Path, help="path to a saved .pptx or .pptm")
-    parser.add_argument("slide", type=int, help="one-based slide number in presentation order")
+    parser.add_argument("slide", type=slide_number, help="slide number in PowerPoint, starting at 1")
     args = parser.parse_args(argv)
     if args.file.suffix.lower() not in {".pptm", ".pptx"}:
-        parser.error("Supply a .pptx or .pptm file.")
+        parser.error("Choose a PowerPoint presentation saved as .pptx or .pptm.")
     result = check(args.file, args.slide)
     # Redirected console output may use a legacy code page.
     if hasattr(sys.stdout, "reconfigure"):

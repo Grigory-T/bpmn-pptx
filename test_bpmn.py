@@ -89,7 +89,7 @@ class ExecutionTests(unittest.TestCase):
         result = evaluate({"s": "START", "j": "XOR", "x": "XOR", "t": "TASK", "e": "END"},
                           [("s", "j"), ("j", "x"), ("x", "e"), ("x", "t"), ("t", "j")])
         self.assertEqual(codes(result), {"W104"})
-        self.assertIn("Possible from every state: yes", result.properties)
+        self.assertIn("Can finish from every state: yes", result.properties)
         self.assertIn("Every run finishes: no", result.properties)
 
     def test_loop_without_exit(self):
@@ -133,13 +133,13 @@ class ExecutionTests(unittest.TestCase):
                           [("s", "x"), ("x", "a"), ("x", "b")])
         self.assertEqual(result.status, "PASS")
         self.assertIn("Every run finishes: yes", result.properties)
-        self.assertIn("one token per flow: yes", result.properties)
+        self.assertIn("one token per connector at a time: yes", result.properties)
         self.assertIn("peak 2 tokens", result.execution)
 
     def test_completion_and_safeness_are_independent(self):
         result = branch_graph("AND", "XOR")
         self.assertIn("Every run finishes: yes", result.properties)
-        self.assertIn("one token per flow: no", result.properties)
+        self.assertIn("one token per connector at a time: no", result.properties)
         self.assertEqual(result.status, "WARN")
 
     def test_missing_boundaries(self):
@@ -163,9 +163,9 @@ class ExecutionTests(unittest.TestCase):
                            "a": "TASK", "j": "AND", "b": "TASK", "y": "XOR", "e": "END"},
                           ["sm", "mx", "xq", "qy", "xj", "xa", "aj", "jb", "by", "ye"])
         self.assertEqual(codes(result), {"E101", "E102", "E104", "E106"})
-        self.assertIn("Deadlocked states: 2", result.errors[0])
+        self.assertIn("Deadlock in 2 states", result.errors[0])
         self.assertIn("3 of 9 states", result.errors[1])
-        self.assertIn("Possible from every state: no", result.properties)
+        self.assertIn("Can finish from every state: no", result.properties)
 
     def test_or_join_stops_reverse_search_at_join(self):
         graph = checker.Graph()
@@ -277,7 +277,7 @@ class PowerPointTests(unittest.TestCase):
             for number in (0, 2, 3):
                 result = checker.check(file, number)
                 self.assertEqual(result.status, "FAIL")
-                self.assertIn("Reference" if number == 2 else "1..2", result.errors[0])
+                self.assertIn("Reference" if number == 2 else "1 to 2", result.errors[0])
 
     def test_ambiguous_id_and_unresolved_flow(self):
         tree = example_tree()
@@ -286,6 +286,7 @@ class PowerPointTests(unittest.TestCase):
         result = checker.Result()
         checker.parse(tree, result)
         self.assertEqual(codes(result), {"E001", "E004"})
+        self.assertIn("duplicate shape ID #2", result.errors[-1])
 
     def test_group_and_ignored_objects(self):
         tree = example_tree()
@@ -311,7 +312,66 @@ class PowerPointTests(unittest.TestCase):
         tree[6][0][1].remove(tree[6][0][1][1])
         result = checker.Result()
         checker.parse(tree, result)
-        self.assertEqual(result.errors, ["E004  #7 next  Unresolved target."])
+        self.assertEqual(result.errors, ["E004  #7 next  Connector end is not attached to a shape."])
+
+    def test_connector_attachment_messages(self):
+        # Shape 13 is a caption. It exists but cannot be a process endpoint.
+        cases = [
+            ("", "2", "Connector start is not attached to a shape."),
+            ("1", "", "Connector end is not attached to a shape."),
+            ("", "", "Neither end of the connector is attached to a shape."),
+            ("99", "2", "Connector start refers to missing shape #99."),
+            ("1", "13", "Connector end is attached to #13, which the checker "
+                        "cannot use as a process shape."),
+            ("", "99", "Connector start is not attached to a shape. "
+                       "Connector end refers to missing shape #99."),
+        ]
+        for begin, end, message in cases:
+            with self.subTest(begin=begin, end=end):
+                tree = example_tree()
+                caption = ET.SubElement(tree, "{" + checker.NS["p"] + "}sp")
+                props = ET.SubElement(caption, "props")
+                ET.SubElement(props, "{" + checker.NS["p"] + "}cNvPr", id="13", name="Caption")
+                tree[6][0][0].set("name", "BPMN:FLOW:next")
+                ends = tree[6][0][1]
+                for elem, key in zip(list(ends), (begin, end)):
+                    if key:
+                        elem.set("id", key)
+                    else:
+                        ends.remove(elem)
+                result = checker.Result()
+                graph = checker.parse(tree, result)
+                self.assertEqual(result.errors, ["E004  #7 next  " + message])
+                checker.check_structure(graph, result)
+                report = result.report(DECK, 1)
+                self.assertIn("Check E004 first", report)
+                self.assertIn("6 process shapes, 5 connectors", report)
+                self.assertIn("Search   SKIPPED", report)
+
+    def test_invalid_gateway_only_counts_as_invalid(self):
+        result = evaluate({"s": "START", "g": "XOR", "e": "END", "t": "TASK"},
+                          ["sg", "gt", "tg", "ge"])
+        self.assertIn("XOR: 0 splits, 0 joins, 1 invalid", result.summary)
+        self.assertIn("XOR gateway connectors: 2 incoming, 2 outgoing.", result.errors[0])
+
+    def test_input_messages(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "missing.pptx"
+            self.assertIn("File not found", checker.check(path, 1).errors[0])
+            path.write_bytes(b"invalid")
+            self.assertIn("PowerPoint file structure", checker.check(path, 1).errors[0])
+            with ZipFile(path, "w") as deck:
+                deck.writestr("ppt/presentation.xml", "<presentation/>")
+            self.assertIn("no slides", checker.check(path, 1).errors[0])
+
+    def test_partial_search_does_not_change_fail_to_incomplete(self):
+        result = evaluate({"s": "START", "j": "XOR", "x": "AND", "e": "END"},
+                          ["sj", "jx", "xj", "xe"])
+        report = result.report(DECK, 1)
+        self.assertTrue(report.startswith("FAIL"))
+        self.assertIn("Search   PARTIAL", report)
+        self.assertIn("without limit", report)
+        self.assertNotIn("INCOMPLETE", report)
 
     def test_duplicate_names_and_unnamed_connectors(self):
         tree = example_tree(join="AND")
@@ -319,8 +379,8 @@ class PowerPointTests(unittest.TestCase):
         result = checker.Result()
         graph = checker.parse(tree, result)
         checker.check_structure(graph, result)
-        self.assertIn("#5 j waits for #11 Arrow", result.errors[0])
-        self.assertIn("#2 x/#8 Arrow > #3 a", result.errors[0])
+        self.assertIn("AND join #5 j needs a token on #11 Arrow", result.errors[0])
+        self.assertIn("#2 x [via #8 Arrow] > #3 a", result.errors[0])
         self.assertEqual({graph.node(n) for n in graph.kinds if graph.kinds[n] == "TASK"},
                          {"#3 a", "#4 a"})
         self.assertEqual(len(set(graph.flow_refs.values())), 6)
@@ -332,8 +392,8 @@ class PowerPointTests(unittest.TestCase):
         graph = checker.parse(tree, result)
         checker.check_structure(graph, result)
         self.assertIn("E006  #3 a", result.errors[0])
-        self.assertIn("E008  Unreachable from start: #4 b", result.errors)
-        self.assertIn("#2 x  Multiple routes to #3 a: #8 Arrow, #9 Arrow", result.warnings[0])
+        self.assertIn("E008  No connector path from a Start event: #4 b", result.errors)
+        self.assertIn("#2 x  These connectors all lead to #3 a: #8 Arrow, #9 Arrow", result.warnings[0])
 
     def test_concurrent_arrival_refs(self):
         tree = example_tree(join="XOR")
@@ -356,7 +416,7 @@ class PowerPointTests(unittest.TestCase):
                 self.assertEqual(run.stderr, b"")
                 report = run.stdout.decode("ascii", errors="replace")
                 self.assertTrue(report.startswith(expected), report)
-                self.assertIn("OR 1/", report)
+                self.assertIn("OR: 1 split", report)
                 self.assertIn("peak 2 tokens", report)
                 self.assertIn("COMPLETE", report)
                 if code == 1:
@@ -377,11 +437,11 @@ class ExampleDeckTests(unittest.TestCase):
 
     def test_visible_ids_match_example_diagnostics(self):
         deadlock = checker.check(DECK, 8).report(DECK, 8)
-        self.assertIn("#9 clearance waits for #17 on-call-ok", deadlock)
-        self.assertIn("#5 log > #6 shift/#14 day > #7 manager", deadlock)
+        self.assertIn("AND join #9 clearance needs a token on #17 on-call-ok", deadlock)
+        self.assertIn("#5 log > #6 shift [via #14 day] > #7 manager", deadlock)
         self.assertIn("#16 manager-ok", deadlock)
         loop = checker.check(DECK, 9).report(DECK, 9)
-        self.assertIn("#10 decision/#23 failed > #13 fix", loop)
+        self.assertIn("#10 decision [via #23 failed] > #13 fix", loop)
         with patch.object(checker, "LIMIT_STEPS", 0):
             self.assertIn("#5 log", checker.check(DECK, 8).incomplete)
 

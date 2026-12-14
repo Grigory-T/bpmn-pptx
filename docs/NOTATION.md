@@ -73,9 +73,9 @@ IDs can change when copying or replacing shapes. Refresh labels and check the sa
 - A top-level PowerPoint shape (`p:sp`) enters the graph if its name begins with the recognized BPMN prefix and type, matched case-insensitively. Use the exact spelling in the table. The reader tolerates a missing short name and substitutes the native ID.
 - Attachments resolve by native PowerPoint shape ID. Copied names remain distinct. Every node and flow reference includes the native ID, even when its short name is unique.
 - A native connector (`p:cxnSp`) goes from the begin attachment to the end attachment. A decorative arrowhead reversal leaves these attachments in place. Draw the connector from source to target. Give it a name such as `BPMN:FLOW:approve` to make a trace easier to read.
-- All native connectors whose endpoints are recognized nodes count, regardless of name. An explicitly named `BPMN:FLOW:` connector with an unresolved endpoint raises E004. Other connectors outside the control graph are ignored.
+- All native connectors whose endpoints are recognized nodes count, regardless of name. The console calls the begin attachment the **connector start** and the end attachment the **connector end**. An explicitly named `BPMN:FLOW:` connector raises E004 if either endpoint lacks a unique process shape. Other connectors outside the control graph are ignored.
 - Geometry, markers, color, size, captions, descriptions, conditions and data objects carry no control semantics here. A diamond named `BPMN:AND:join` is an AND gateway even if the visible text says X.
 
-**Check the printed node and flow totals.** A misspelled type or unnamed component can fall outside the extracted graph. A passing result applies to the extracted graph. Native top-level PowerPoint objects and valid saved OOXML are assumed. The checker does not interpret pictures, SmartArt, embedded diagrams or BPMN XML.
+**Check the printed process shape and connector counts.** A misspelled type or unnamed component can fall outside the extracted graph. A passing result applies to the extracted graph. Native top-level PowerPoint objects and valid saved OOXML are assumed. The checker does not interpret pictures, SmartArt, embedded diagrams or BPMN XML.
 
 [Execution rules](SEMANTICS.md) · [Property catalog](PROPERTIES.md) · [Verification evidence](VERIFICATION.md)
