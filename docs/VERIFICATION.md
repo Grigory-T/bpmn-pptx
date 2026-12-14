@@ -24,7 +24,7 @@ The tests exercise this [project profile](NOTATION.md) and its [token model](SEM
 1. Resolve the selected slide through the presentation relationships. Index native shape IDs and connector attachments. Check degrees and traverse the graph forward from Start and backward from all Ends.
 2. Skip execution on an input, endpoint, boundary-count or degree error. E008 and E009 still allow token search when the graph has well-defined firing rules.
 3. Explore breadth first from the marking immediately after Start. Store a marking as a sorted tuple of flow IDs with multiplicity. Try each enabled firing, including all XOR alternatives, all nonempty OR subsets and every interleaving. With k OR outputs there are 2^k - 1 choices. Identical markings share future behavior, so expand each only once.
-4. Record successor arcs, predecessors, node and flow coverage, token multiplicities and nonempty states with no moves. Parent links give a shortest route to the first deadlock. Reports abbreviate long paths and list one blocked join and its missing inputs. The printed flow names distinguish branch choices.
+4. Record successor arcs, predecessors, node and flow coverage, token multiplicities and nonempty states with no moves. Parent links give a shortest route to the first deadlock. For the first deadlock the report shows up to three blocked joins and their missing inputs. The path uses slide-local shape IDs for nodes and selected flows. E102 gives an example of occupied flows in a state that cannot finish.
 5. After full enumeration, traverse predecessors from the empty marking. The resulting set F consists exactly of states that can finish. Search both F and its complement for directed cycles. Every cycle lies wholly on one side because all states on a cycle reach each other. An infinite run in this finite graph must repeat a state. A repeated state also permits indefinite replay.
 6. Report option to finish, termination of every maximal run, node and edge coverage, and flow safeness only after full exploration. A safe process may still deadlock. A completing process may still permit an infinite retry loop.
 
@@ -55,7 +55,7 @@ Invalid command-line arguments exit with 2. The console shows the first ten find
 
 ## Verification evidence
 
-The suite has 28 tests, including the quick start and expected outcomes of the nine process slides. It covers all nine two-branch split/join combinations, all seven choices at a three-way OR Split, the nonlocal inclusive join rule, multiplicities, cycles, growth, search limits, counterexamples, parsing and PowerShell-compatible console behavior. Examples are indexed in [PROPERTIES.md](PROPERTIES.md).
+The suite covers the quick start, native ID references and the expected outcomes of the nine process slides. It covers all nine two-branch split/join combinations, all seven choices at a three-way OR Split, the nonlocal inclusive join rule, multiplicities, cycles, growth, search limits, counterexamples, parsing and PowerShell-compatible console behavior. Examples are indexed in [PROPERTIES.md](PROPERTIES.md).
 
 ### Petri-net comparison
 

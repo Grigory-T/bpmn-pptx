@@ -27,8 +27,8 @@ G is the extracted graph. R is the set of markings reachable from the initial ma
 | Code | Required property and algorithm | Boundary or counterexample test |
 | --- | --- | --- |
 | Input error | Resolve a readable, in-range process slide in presentation order. Reject tagged references. | `reference_and_slide_range`, `native_slide_reorder_and_cli` |
-| E001 | Each recognized node must resolve to one ungrouped native shape with an unambiguous attachment ID. Inspect the shape tree and count IDs. | `ambiguous_id_and_unresolved_flow`, `group_and_ignored_objects` |
-| E004 | Resolve both ends of each declared FLOW to control nodes by ID. | `ambiguous_id_and_unresolved_flow` |
+| E001 | Each control node must be an ungrouped native shape. Control nodes and sequence flows need unambiguous native IDs. Inspect the shape tree and count IDs. | `ambiguous_id_and_unresolved_flow`, `group_and_ignored_objects` |
+| E004 | Resolve both ends of each declared FLOW to control nodes by ID. The message names the broken connector and unresolved side. | `ambiguous_id_and_unresolved_flow` |
 | E002, E003 | Count exactly one Start and at least one End. | `missing_boundaries`, `parallel_ends` |
 | E006, E007 | Count incoming and outgoing edges separately. Require Start (0,1), Task (1,1) and End (1,0). | `invalid_gateway_and_task_degrees` |
 | E011 | Each XOR, AND or OR gateway has degree (1,k) or (k,1), k >= 2. | `invalid_gateway_and_task_degrees` |

@@ -72,6 +72,17 @@ class Graph:
     incoming: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     outgoing: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
 
+    # Keep native IDs out of graph keys and firing order. Synthetic graphs
+    # in tests can use their original names without any PowerPoint metadata.
+    node_refs: dict[str, str] = field(default_factory=dict)
+    flow_refs: dict[str, str] = field(default_factory=dict)
+
+    def node(self, key):
+        return self.node_refs.get(key, key)
+
+    def flow(self, key):
+        return self.flow_refs.get(key, key)
+
     def add_flow(self, key, source, target):
         self.flows[key] = (source, target)
         self.incoming[target].append(key)
@@ -128,7 +139,13 @@ def core_name(name):
     return ""
 
 
-def display_id(name, shape_id, existing):
+def shape_ref(shape_id, name):
+    # The report header supplies the slide. Shape.Id is local to that slide.
+    label = " ".join(name.split())
+    return f"#{shape_id or '?'} {label}".rstrip()
+
+
+def unique_key(name, shape_id, existing):
     if name not in existing:
         return name
     candidate = f"{name} (shape {shape_id})"
@@ -151,31 +168,39 @@ def parse(tree, result):
             continue
         name = meta.get("name", "")
         kind = core_name(name)
+        shape_id = meta.get("id")
         if tag == "cxnSp":
-            connectors.append((name, meta.get("id"), endpoints(shape)))
+            connectors.append((name, shape_id, endpoints(shape)))
         elif tag == "grpSp" and any(core_name(child.get("name", ""))
                                     for child in shape.findall(".//p:cNvPr", NS)):
-            result.errors.append(f"E001  {name}  Ungroup the control nodes so connectors can resolve them.")
+            result.errors.append(f"E001  {shape_ref(shape_id, name)}  Ungroup the control nodes.")
         elif kind:
-            shape_id = meta.get("id")
             if tag != "sp" or not shape_id or ids[shape_id] != 1:
-                result.errors.append(f"E001  {name}  Ambiguous control node attachment.")
+                result.errors.append(f"E001  {shape_ref(shape_id, name)}  Ambiguous control node attachment.")
                 continue
             label = name.split(":", 2)[-1] if name.count(":") >= 2 else ""
             key = label.strip() or f"#{shape_id}"
-            key = display_id(key, shape_id, graph.kinds)
+            key = unique_key(key, shape_id, graph.kinds)
             nodes[shape_id] = key
             graph.kinds[key] = kind
+            graph.node_refs[key] = shape_ref(shape_id, label or kind)
 
     for name, shape_id, (begin, end) in connectors:
-        if begin in nodes and end in nodes:
-            # Keep parallel flows distinct, even if their names are identical.
-            edge = name.split(":", 2)[-1] if name.upper().startswith("BPMN:FLOW:") else name
-            edge = edge or f"connector {shape_id}"
-            edge = display_id(edge, shape_id, graph.flows)
+        declared = name.upper().startswith("BPMN:FLOW:")
+        if not declared and (begin not in nodes or end not in nodes):
+            continue
+        label = name.split(":", 2)[-1] if declared else name
+        ref = shape_ref(shape_id, label or "connector")
+        if not shape_id or ids[shape_id] != 1:
+            result.errors.append(f"E001  {ref}  Missing or duplicate connector ID.")
+        elif begin in nodes and end in nodes:
+            edge = unique_key(label or f"connector {shape_id}", shape_id, graph.flows)
             graph.add_flow(edge, nodes[begin], nodes[end])
-        elif name.upper().startswith("BPMN:FLOW:"):
-            result.errors.append(f"E004  {name}  Cannot resolve both control nodes.")
+            graph.flow_refs[edge] = ref
+        else:
+            broken = [side + (f" (#{key})" if key else "")
+                      for side, key in (("source", begin), ("target", end)) if key not in nodes]
+            result.errors.append(f"E004  {ref}  Unresolved " + " and ".join(broken) + ".")
     return graph
 
 
@@ -194,7 +219,11 @@ def reachable(graph, seeds, reverse=False):
 
 
 def short_list(items):
-    values = sorted(items)
+    def order(label):
+        number = label.split(" ", 1)[0].removeprefix("#")
+        return (int(number) if number.isdecimal() else 0, label)
+
+    values = sorted(items, key=order)
     return ", ".join(values[:6]) + (f" (+{len(values)-6} more)" if len(values) > 6 else "")
 
 
@@ -202,7 +231,8 @@ def check_structure(graph, result):
     starts = [key for key, kind in graph.kinds.items() if kind == "START"]
     ends = [key for key, kind in graph.kinds.items() if kind == "END"]
     if len(starts) != 1:
-        result.errors.append(f"E002  Expected one Start Event, found {len(starts)}.")
+        found = short_list(graph.node(n) for n in starts) if starts else "none"
+        result.errors.append(f"E002  Expected one Start Event, found {found}.")
     if not ends:
         result.errors.append("E003  Missing End Event.")
     degrees = {"START": (0, 1), "END": (1, 0), "TASK": (1, 1)}
@@ -213,13 +243,18 @@ def check_structure(graph, result):
         if kind in degrees:
             for actual, expected, code, direction in zip(counts, degrees[kind], ("E006", "E007"), ("in", "out")):
                 if actual != expected:
-                    result.errors.append(f"{code}  {key}  Expected {expected} {direction}, found {actual}.")
+                    result.errors.append(f"{code}  {graph.node(key)}  Expected {expected} {direction}, found {actual}.")
         elif len(incoming) == 1 and len(outgoing) >= 2:
-            targets = [graph.flows[edge][1] for edge in outgoing]
-            if len(set(targets)) < len(targets):
-                result.warnings.append(f"W002  {key}  Multiple branches lead directly to the same node. Check redundancy.")
+            targets = defaultdict(list)
+            for edge in outgoing:
+                targets[graph.flows[edge][1]].append(graph.flow(edge))
+            for target, edges in targets.items():
+                if len(edges) > 1:
+                    result.warnings.append(
+                        f"W002  {graph.node(key)}  Multiple routes to {graph.node(target)}: {short_list(edges)}.")
         elif not (len(incoming) >= 2 and len(outgoing) == 1):
-            result.errors.append(f"E011  {key}  Found {counts[0]} in, {counts[1]} out. Expected 1 to many or many to 1.")
+            result.errors.append(f"E011  {graph.node(key)}  Found {counts[0]} in, {counts[1]} out. "
+                                 "Expected 1 to many or many to 1.")
     result.summary = f"Model   {len(control)} control nodes, {len(graph.flows)} flows"
     gateways = []
     for kind in ("XOR", "OR", "AND"):
@@ -234,11 +269,11 @@ def check_structure(graph, result):
     if starts:
         unreachable = control - reachable(graph, starts)
         if unreachable:
-            result.errors.append("E008  Unreachable from start: " + short_list(unreachable))
+            result.errors.append("E008  Unreachable from start: " + short_list(graph.node(n) for n in unreachable))
     if ends:
         trapped = control - reachable(graph, ends, True)
         if trapped:
-            result.errors.append("E009  No path to an end: " + short_list(trapped))
+            result.errors.append("E009  No path to an end: " + short_list(graph.node(n) for n in trapped))
     if valid_degrees:
         execute(graph, starts[0], control, result)
 
@@ -305,7 +340,7 @@ def fire(state, consumed, produced):
     return tuple(sorted(remaining))
 
 
-def trace(parents, state):
+def trace(parents, state, start):
     path = []
     while parents[state] is not None:
         state, action = parents[state]
@@ -313,7 +348,7 @@ def trace(parents, state):
     path.reverse()
     if len(path) > 7:
         path = ["..."] + path[-7:]
-    return " > ".join(path) or "start"
+    return " > ".join(path) or start
 
 
 def cycle_witness(arcs, allowed):
@@ -363,19 +398,24 @@ def concurrency_checks(graph, state, findings):
     counts = Counter(state)
     for edge, count in counts.items():
         if count > 1:
-            findings.setdefault(("tokens", edge), f"W101  {edge}  Multiple live tokens on this flow. Check repeated work.")
+            findings.setdefault(("tokens", edge), f"W101  {graph.flow(edge)}  {count} live tokens on this flow.")
     for node in sorted({graph.flows[edge][1] for edge in counts}):
         kind = graph.kinds[node]
         if kind == "XOR" and len(graph.incoming[node]) > 1:
             if sum(counts[edge] for edge in graph.incoming[node]) > 1:
-                findings.setdefault(("merge", node), f"W102  {node}  Concurrent arrivals pass independently through this XOR Join.")
+                arrivals = short_list(graph.flow(e) for e in graph.incoming[node] if counts[e])
+                findings.setdefault(("merge", node),
+                                    f"W102  {graph.node(node)}  XOR Join passes concurrent arrivals "
+                                    f"independently. Inputs: {arrivals}.")
 
 
 def describe_deadlock(graph, state):
     blocked = sorted({graph.flows[edge][1] for edge in state})
-    first = blocked[0]
-    missing = set(graph.incoming[first]) - set(state)
-    return f"{first} waits for {short_list(missing)}"
+    waits = []
+    for node in blocked:
+        missing = set(graph.incoming[node]) - set(state)
+        waits.append(f"{graph.node(node)} waits for {short_list(graph.flow(e) for e in missing)}")
+    return "\n      ".join(waits[:3]) + (f" (+{len(waits)-3} more)" if len(waits) > 3 else "")
 
 
 def execute(graph, start, control, result):
@@ -399,27 +439,28 @@ def execute(graph, start, control, result):
         arcs[state] = []
         concurrency_checks(graph, state, findings)
         for node, consumed, produced in enabled_moves(graph, state):
+            action = graph.node(node)
+            if graph.kinds[node] in ("XOR", "OR") and len(graph.outgoing[node]) > 1:
+                action += "/" + "+".join(graph.flow(e) for e in produced)
             if steps >= LIMIT_STEPS:
-                result.incomplete = f"Reached {LIMIT_STEPS} transitions."
+                result.incomplete = f"Reached {LIMIT_STEPS} transitions before {action}."
                 break
             nxt = fire(state, consumed, produced)
-            action = node
-            if graph.kinds[node] in ("XOR", "OR") and len(graph.outgoing[node]) > 1:
-                action += "/" + "+".join(produced)
             fired.add(node)
             traversed.update(produced)
             steps += 1
             peak = max(peak, len(nxt))
             if monotone and len(nxt) > len(state) and growth_witness(parents, state, nxt):
-                result.errors.append(f"E105  Unbounded token growth. Path: {trace(parents, state)} > {action}.")
+                path = trace(parents, state, graph.node(start))
+                result.errors.append(f"E105  Unbounded token growth at {action}.\n      Path: {path} > {action}")
                 result.incomplete = "Stopped at a repeatable token increase."
                 break
             if len(nxt) > LIMIT_TOKENS:
-                result.incomplete = f"Exceeded {LIMIT_TOKENS} live tokens."
+                result.incomplete = f"Exceeded {LIMIT_TOKENS} live tokens after {action}."
                 break
             if nxt not in parents:
                 if len(parents) >= LIMIT_STATES:
-                    result.incomplete = f"Reached {LIMIT_STATES} states."
+                    result.incomplete = f"Reached {LIMIT_STATES} states at {action}."
                     break
                 parents[nxt] = (state, action)
                 pending.append(nxt)
@@ -432,8 +473,9 @@ def execute(graph, start, control, result):
     result.execution = f"{len(parents)} states, {steps} transitions, peak {peak} {peak_text}."
     if deadlocks:
         stuck = deadlocks[0]
-        result.errors.append(f"E101  Deadlocked states: {len(deadlocks)}. {describe_deadlock(graph, stuck)}. "
-                             f"Path: {trace(parents, stuck)}.")
+        result.errors.append(f"E101  Deadlocked states: {len(deadlocks)}. First example\n"
+                             f"      {describe_deadlock(graph, stuck)}\n"
+                             f"      Path: {trace(parents, stuck, graph.node(start))}")
     result.warnings.extend(findings.values())
     if result.incomplete:
         return
@@ -447,13 +489,16 @@ def execute(graph, start, control, result):
             pending.extend(predecessors[state])
     trapped = parents.keys() - can_finish
     if trapped:
-        result.errors.append(f"E102  {len(trapped)} of {len(parents)} states cannot complete.")
+        example = deadlocks[0] if deadlocks else next(m for m in parents if m in trapped)
+        flows = short_list(graph.flow(e) for e in set(example))
+        result.errors.append(f"E102  {len(trapped)} of {len(parents)} states cannot complete.\n"
+                             f"      Occupied flows in one such state: {flows}")
     forced_loop = cycle_witness(arcs, trapped)
     if forced_loop:
-        result.errors.append(f"E103  Repeatable loop with no path to completion: {forced_loop}.")
+        result.errors.append(f"E103  Repeatable loop with no path to completion\n      {forced_loop}")
     optional_loop = cycle_witness(arcs, can_finish)
     if optional_loop:
-        result.warnings.append(f"W104  Possible infinite execution with an exit: {optional_loop}.")
+        result.warnings.append(f"W104  Loop can repeat forever despite an exit\n      {optional_loop}")
     # These conclusions require the entire reachable state graph.
     all_finish = not (deadlocks or forced_loop or optional_loop)
     safe = not any(key[0] == "tokens" for key in findings)
@@ -465,9 +510,10 @@ def execute(graph, start, control, result):
         f"At most one token per flow: {'yes' if safe else 'no'}."
     )
     if control - fired:
-        result.errors.append("E104  Never fired: " + short_list(control - fired))
+        result.errors.append("E104  Never fired: " + short_list(graph.node(n) for n in control - fired))
     if graph.flows.keys() - traversed:
-        result.errors.append("E106  Never carries a token: " + short_list(graph.flows.keys() - traversed))
+        unused = short_list(graph.flow(e) for e in graph.flows.keys() - traversed)
+        result.errors.append("E106  Unused flows: " + unused)
 
 
 def check(file, number):

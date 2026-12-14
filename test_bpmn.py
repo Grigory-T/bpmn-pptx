@@ -305,6 +305,45 @@ class PowerPointTests(unittest.TestCase):
         checker.parse(tree, result)
         self.assertIn("E001", codes(result))
 
+    def test_broken_connector_ref(self):
+        tree = example_tree()
+        tree[6][0][0].set("name", "BPMN:FLOW:next")
+        tree[6][0][1].remove(tree[6][0][1][1])
+        result = checker.Result()
+        checker.parse(tree, result)
+        self.assertEqual(result.errors, ["E004  #7 next  Unresolved target."])
+
+    def test_duplicate_names_and_unnamed_connectors(self):
+        tree = example_tree(join="AND")
+        tree[3][0][0].set("name", "BPMN:TASK:a")
+        result = checker.Result()
+        graph = checker.parse(tree, result)
+        checker.check_structure(graph, result)
+        self.assertIn("#5 j waits for #11 Arrow", result.errors[0])
+        self.assertIn("#2 x/#8 Arrow > #3 a", result.errors[0])
+        self.assertEqual({graph.node(n) for n in graph.kinds if graph.kinds[n] == "TASK"},
+                         {"#3 a", "#4 a"})
+        self.assertEqual(len(set(graph.flow_refs.values())), 6)
+
+    def test_static_refs_and_repeated_routes(self):
+        tree = example_tree()
+        tree[8][0][1][1].set("id", "3")
+        result = checker.Result()
+        graph = checker.parse(tree, result)
+        checker.check_structure(graph, result)
+        self.assertIn("E006  #3 a", result.errors[0])
+        self.assertIn("E008  Unreachable from start: #4 b", result.errors)
+        self.assertIn("#2 x  Multiple routes to #3 a: #8 Arrow, #9 Arrow", result.warnings[0])
+
+    def test_concurrent_arrival_refs(self):
+        tree = example_tree(join="XOR")
+        tree[1][0][0].set("name", "BPMN:AND:split")
+        result = checker.Result()
+        checker.check_structure(checker.parse(tree, result), result)
+        self.assertTrue(any("W101  #12 Arrow" in w for w in result.warnings))
+        self.assertTrue(any("W102  #5 j" in w and "#10 Arrow, #11 Arrow" in w
+                            for w in result.warnings))
+
     def test_native_slide_reorder_and_cli(self):
         with TemporaryDirectory() as folder:
             file = Path(folder) / "Topology тест.pptm"
@@ -335,6 +374,16 @@ class ExampleDeckTests(unittest.TestCase):
                 self.assertFalse(result.incomplete)
                 if status != "PASS":
                     self.assertIn("E101" if status == "FAIL" else "W104", codes(result))
+
+    def test_visible_ids_match_example_diagnostics(self):
+        deadlock = checker.check(DECK, 8).report(DECK, 8)
+        self.assertIn("#9 clearance waits for #17 on-call-ok", deadlock)
+        self.assertIn("#5 log > #6 shift/#14 day > #7 manager", deadlock)
+        self.assertIn("#16 manager-ok", deadlock)
+        loop = checker.check(DECK, 9).report(DECK, 9)
+        self.assertIn("#10 decision/#23 failed > #13 fix", loop)
+        with patch.object(checker, "LIMIT_STEPS", 0):
+            self.assertIn("#5 log", checker.check(DECK, 8).incomplete)
 
     def test_quick_start(self):
         run = subprocess.run(

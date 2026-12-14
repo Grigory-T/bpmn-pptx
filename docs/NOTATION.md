@@ -31,12 +31,12 @@ Use one process per slide and keep control nodes ungrouped. Every node must lie 
 
 ### Captions and conditions in the example deck
 
-Give nodes and flows unique IDs per slide. Start with a lowercase letter and use lowercase letters, digits, hyphens or underscores. Use a thin circle for Start, a thick circle for End and a rounded rectangle for Task. Keep the gateway marker inside its diamond.
+Give nodes and flows unique short names per slide. Start each short name with a lowercase letter and use lowercase letters, digits, hyphens or underscores. Use a thin circle for Start, a thick circle for End and a rounded rectangle for Task. Keep the gateway marker inside its diamond.
 
 | Item | How to link it |
 | --- | --- |
 | Task title and optional description | Put them in the first and second paragraphs of the task shape. |
-| Optional gateway caption | Name a separate text box `BPMN:LABEL:decision` for the gateway `BPMN:XOR:decision`. The shared ID links them regardless of distance. |
+| Optional gateway caption | Name a separate text box `BPMN:LABEL:decision` for the gateway `BPMN:XOR:decision`. The shared short name links them regardless of distance. |
 | Branch condition | Give each XOR split output one text box, for example `BPMN:WHEN:upper-route` for `BPMN:FLOW:upper-route`. Only one condition should hold per decision. |
 
 These are drawing conventions. The Python checker ignores the caption and condition text. Optional data objects and associations on slide 1 are outside the control graph.
@@ -59,11 +59,19 @@ The comparison concerns ordinary top-level processes. The links point to the app
 
 [SAP Signavio rules 4.25–4.28](https://help.sap.com/docs/signavio-process-manager/workspace-admin-guide/modeling-convention-rules-for-bpmn-2-0) illustrate similar conventions for multiple flows, separate splits and joins, and one start. These examples explain the design choices. The [property catalog](PROPERTIES.md) lists the rules that affect a verdict.
 
+## Native IDs and diagnostic labels
+
+In `BPMN:XOR:shift`, `shift` is the author's short name. PowerPoint separately assigns a numeric ID to each shape, including each connector. The checker reads this number from the saved shape’s `p:cNvPr/@id`. The [VBA module](../ShapeIDs.bas) reads the same number from `Shape.Id`. The slide number and native ID together locate the object. The position in the Shapes collection can change with stacking order.
+
+`ShowShapeIDs` places red labels on top-level control nodes, attached flows between them, explicitly named flows and groups containing control nodes. An invalid group gets the group ID reported by E001. The macro also labels the control symbols on the notation slide. Its tagged overlays have ordinary names and no connections, so they stay outside the graph. `ClearShapeIDs` removes the tagged overlays.
+
+IDs can change when copying or replacing shapes. Refresh labels and check the same saved revision. A missing native ID appears as `#?` when unavailable. Missing objects and file-level errors have no label.
+
 ## What the reader actually uses
 
 - Slide numbers start at 1 and follow saved presentation order, including hidden slides. The reader resolves the slide relationship from `ppt/presentation.xml`. Slides tagged `BPMN_REFERENCE=YES` are reference material.
 - A top-level PowerPoint shape (`p:sp`) enters the graph if its name begins with the recognized BPMN prefix and type, matched case-insensitively. Use the exact spelling in the table. The reader tolerates a missing short name and substitutes the native ID.
-- Attachments resolve by native PowerPoint shape ID. Copied names remain distinct. A repeated short name gets a shape number in diagnostics. That display name can change after editing.
+- Attachments resolve by native PowerPoint shape ID. Copied names remain distinct. Every node and flow reference includes the native ID, even when its short name is unique.
 - A native connector (`p:cxnSp`) goes from the begin attachment to the end attachment. A decorative arrowhead reversal leaves these attachments in place. Draw the connector from source to target. Give it a name such as `BPMN:FLOW:approve` to make a trace easier to read.
 - All native connectors whose endpoints are recognized nodes count, regardless of name. An explicitly named `BPMN:FLOW:` connector with an unresolved endpoint raises E004. Other connectors outside the control graph are ignored.
 - Geometry, markers, color, size, captions, descriptions, conditions and data objects carry no control semantics here. A diamond named `BPMN:AND:join` is an AND gateway even if the visible text says X.

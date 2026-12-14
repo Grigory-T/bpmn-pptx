@@ -31,7 +31,7 @@ $$
 
 The action set $\Sigma$ contains labels for firings after Start. A label is the node ID $v$ for an ordinary firing. For an XOR or OR split it is the pair $(v,P)$, where $P$ is the set of selected output flows.
 
-For example, in the trace `log > shift/day > manager`, the gateway `shift` chose the flow `day`. Either branch counts as a firing of `shift` for node coverage.
+For example, in the slide 8 trace `#5 log > #6 shift/#14 day > #7 manager`, gateway #6 chose flow #14. Native shape numbers identify objects for readers and do not affect the firing order. Either branch counts as a firing of `shift` for node coverage.
 
 A triple $(M,a,M')$ belongs to $\Delta$, written $M \xrightarrow{a} M'$, exactly when an enabled firing with label $a$ takes $M$ to $M'$ under the rules below. Dropping the labels recovers the original transition relation.
 

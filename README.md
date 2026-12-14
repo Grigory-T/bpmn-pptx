@@ -50,7 +50,7 @@ python check_bpmn.py bpmn-powerpoint.pptx 11
 ## Check your own workflow
 
 1. Save a copy of the deck. Duplicate a process slide, keeping one workflow per slide.
-2. Use the Selection Pane (Alt+F10) to name ungrouped nodes, for example `BPMN:TASK:review`. Keep IDs unique. Use × for XOR and + for AND.
+2. Use the Selection Pane (Alt+F10) to name ungrouped nodes, for example `BPMN:TASK:review`. Keep short names unique. Use × for XOR and + for AND.
 3. Snap both ends of every native connector to process nodes. Draw from source to target. Save the file.
 4. Pass a relative or absolute file path and the slide number, counting from 1.
 
@@ -59,6 +59,27 @@ python check_bpmn.py ".\My process.pptx" 3
 ```
 
 **Check the printed node and flow counts first.** The reader identifies nodes by name and direction by connector attachments. It ignores ordinary text, visual styling and branch conditions. A misspelled type can leave a node outside the graph. A successful check covers only the extracted graph and the documented token rules.
+
+## Match diagnostics to the diagram
+
+The report header identifies the slide. Each `#number` is PowerPoint's native **Shape.Id** on that slide. For example, run `python check_bpmn.py bpmn-powerpoint.pptx 8`.
+
+```text
+E101  Deadlocked states: 2. First example
+      #9 clearance waits for #17 on-call-ok
+      Path: #5 log > #6 shift/#14 day > #7 manager
+```
+
+Look for gateway **#9** and connector **#17** on slide 8. The path shows gateway **#6** choosing flow **#14**. A missing element, such as an absent Start, has no shape ID.
+
+### Optional red labels in PowerPoint
+
+1. Create a blank macro-enabled presentation (`.pptm`) to hold the module. Keep the diagram in its own `.pptx`.
+2. Press **Alt+F11**, select the blank presentation's VBA project and choose **File > Import File**. Select [ShapeIDs.bas](ShapeIDs.bas). Save the `.pptm` and keep it open.
+3. Activate the diagram window. Press **Alt+F8**, select **All open presentations** if needed, and run **ShowShapeIDs**. This refreshes the red numbers on every slide of the active presentation.
+4. Save the diagram before checking it. After moving, copying or replacing shapes, rerun **ShowShapeIDs**. Use **ClearShapeIDs** to remove only the generated labels.
+
+The macro labels process nodes and connectors, including broken named flows and groups containing process nodes. It skips titles, conditions and captions. Labels are separate shapes. You can move one by hand on a crowded diagram. The Python checker works with or without them.
 
 ## Results
 
